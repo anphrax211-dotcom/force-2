@@ -348,6 +348,18 @@ void OnnxDetector::reconcile_class_names(int num_classes) {
 }
 
 std::vector<Detection> OnnxDetector::infer(const cv::Mat& frame) {
+    return infer(frame, DetectionParams{conf_threshold_, iou_threshold_, ClassFilter()});
+}
+
+std::vector<Detection> OnnxDetector::infer(const cv::Mat& frame, const DetectionParams& params) {
+    validate(params);
+    if (!params.classes.all() && params.classes.ids().back() >= num_classes_) {
+        // ids() is sorted, so its last id is the largest.
+        throw std::invalid_argument("OnnxDetector: class filter id " +
+                                    std::to_string(params.classes.ids().back()) +
+                                    " is outside the model's " + std::to_string(num_classes_) +
+                                    " classes");
+    }
     if (frame.empty()) {
         spdlog::warn("OnnxDetector: infer() was given an empty frame");
         return {};
@@ -364,7 +376,8 @@ std::vector<Detection> OnnxDetector::infer(const cv::Mat& frame) {
     try {
         const LetterboxInfo letterbox = preprocess(frame);
         const std::vector<Ort::Value> outputs = run();
-        std::vector<Detection> detections = postprocess(outputs.front(), letterbox, frame.size());
+        std::vector<Detection> detections =
+            postprocess(outputs.front(), letterbox, frame.size(), params);
         record_timing(ms_since(start));
         return detections;
     } catch (const Ort::Exception& e) {
@@ -437,7 +450,8 @@ std::vector<Ort::Value> OnnxDetector::run() {
 
 std::vector<Detection> OnnxDetector::postprocess(const Ort::Value& output,
                                                  const LetterboxInfo& letterbox,
-                                                 cv::Size frame_size) {
+                                                 cv::Size frame_size,
+                                                 const DetectionParams& params) {
     const std::vector<std::int64_t> shape = output.GetTensorTypeAndShapeInfo().GetShape();
     if (shape.size() != 3 || shape[0] != 1 || shape[1] <= 0 || shape[2] <= 0) {
         spdlog::error("OnnxDetector: unexpected output shape {}", shape_to_string(shape));
@@ -456,30 +470,75 @@ std::vector<Detection> OnnxDetector::postprocess(const Ort::Value& output,
         reconcile_class_names(num_classes);
     }
 
+    // Allowed class ids, sorted; empty means every class. infer() checked
+    // them against num_classes_; this guards the reads below in case the
+    // output disagrees.
+    const std::vector<int>& allowed = params.classes.ids();
+    if (!allowed.empty() && allowed.back() >= num_classes) {
+        if (!filter_range_error_logged_) {
+            spdlog::error("OnnxDetector: class filter id {} is outside the {} classes of output "
+                          "shape {}; returning no detections",
+                          allowed.back(), num_classes, shape_to_string(shape));
+            filter_range_error_logged_ = true;
+        }
+        return {};
+    }
+
     const float* data = output.GetTensorData<float>();
     const auto stride = static_cast<std::size_t>(channels);
 
-    // Best class and its score for every anchor.
+    // Best allowed class and its score for every anchor. Picking among the
+    // allowed classes only (rather than filtering afterwards) keeps an anchor
+    // whose overall best class is excluded. Ties go to the lowest class id,
+    // with or without a filter.
+    const int first_class = allowed.empty() ? 0 : allowed.front();
     best_scores_.resize(anchors);
-    best_classes_.assign(anchors, 0);
+    best_classes_.assign(anchors, first_class);
     if (channels_first) {
         // Each channel is a contiguous row: sweep the class rows one by one.
-        std::copy(data + 4 * anchors, data + 5 * anchors, best_scores_.begin());
-        for (int c = 1; c < num_classes; ++c) {
-            const float* row = data + (4 + static_cast<std::size_t>(c)) * anchors;
+        const auto class_row = [&](int c) {
+            return data + (4 + static_cast<std::size_t>(c)) * anchors;
+        };
+        const auto sweep = [&](int c) {
+            const float* row = class_row(c);
             for (std::size_t i = 0; i < anchors; ++i) {
                 if (row[i] > best_scores_[i]) {
                     best_scores_[i] = row[i];
                     best_classes_[i] = c;
                 }
             }
+        };
+        std::copy(class_row(first_class), class_row(first_class) + anchors,
+                  best_scores_.begin());
+        if (allowed.empty()) {
+            for (int c = 1; c < num_classes; ++c) {
+                sweep(c);
+            }
+        } else {
+            for (std::size_t k = 1; k < allowed.size(); ++k) {
+                sweep(allowed[k]);
+            }
         }
-    } else {
+    } else if (allowed.empty()) {
         for (std::size_t i = 0; i < anchors; ++i) {
             const float* scores = data + i * stride + 4;
             const float* best = std::max_element(scores, scores + num_classes);
             best_scores_[i] = *best;
             best_classes_[i] = static_cast<int>(best - scores);
+        }
+    } else {
+        for (std::size_t i = 0; i < anchors; ++i) {
+            const float* scores = data + i * stride + 4;
+            float best = scores[first_class];
+            int best_class = first_class;
+            for (std::size_t k = 1; k < allowed.size(); ++k) {
+                if (scores[allowed[k]] > best) {
+                    best = scores[allowed[k]];
+                    best_class = allowed[k];
+                }
+            }
+            best_scores_[i] = best;
+            best_classes_[i] = best_class;
         }
     }
 
@@ -490,7 +549,7 @@ std::vector<Detection> OnnxDetector::postprocess(const Ort::Value& output,
     const auto frame_height = static_cast<float>(frame_size.height);
     for (std::size_t i = 0; i < anchors; ++i) {
         const float score = best_scores_[i];
-        if (!(score > conf_threshold_)) {  // also drops NaN
+        if (!(score > params.conf_threshold)) {  // also drops NaN
             continue;
         }
 
@@ -549,7 +608,7 @@ std::vector<Detection> OnnxDetector::postprocess(const Ort::Value& output,
         nms_boxes_[k] = boxes_[k] + cv::Point(class_ids_[k] * class_offset, 0);
     }
     keep_.clear();
-    cv::dnn::NMSBoxes(nms_boxes_, scores_, conf_threshold_, iou_threshold_, keep_);
+    cv::dnn::NMSBoxes(nms_boxes_, scores_, params.conf_threshold, params.iou_threshold, keep_);
 
     std::vector<Detection> detections;
     detections.reserve(keep_.size());

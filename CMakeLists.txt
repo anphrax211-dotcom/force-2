@@ -75,6 +75,8 @@ endif()
 
 # --- Detector library -------------------------------------------------------
 add_library(detector STATIC
+    src/detection_params.cpp
+    src/detection_params.hpp
     src/detector.cpp
     src/detector.hpp
     src/types.hpp

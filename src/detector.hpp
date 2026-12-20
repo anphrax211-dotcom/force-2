@@ -1,5 +1,6 @@
 #pragma once
 
+#include "detection_params.hpp"
 #include "types.hpp"
 
 #include <onnxruntime_cxx_api.h>
@@ -48,6 +49,14 @@ public:
     // Detects objects in an 8-bit BGR frame (BGRA and grayscale are converted).
     // Returns detections in frame coordinates, most confident first. On an
     // ONNX Runtime or OpenCV error, logs it and returns an empty vector.
+    //
+    // params.classes restricts which classes count: each anchor is scored by
+    // its best allowed class, so an anchor whose overall best class is
+    // filtered out still yields a detection if an allowed class scores above
+    // the threshold. Throws std::invalid_argument if a threshold is outside
+    // [0, 1] or the filter names a class id the model does not have.
+    std::vector<Detection> infer(const cv::Mat& frame, const DetectionParams& params);
+    // Every class, with the thresholds given to the constructor.
     std::vector<Detection> infer(const cv::Mat& frame);
 
     // The detection whose center is nearest to screen_center, if it is at most
@@ -86,7 +95,7 @@ private:
     LetterboxInfo preprocess(const cv::Mat& frame);
     std::vector<Ort::Value> run();
     std::vector<Detection> postprocess(const Ort::Value& output, const LetterboxInfo& letterbox,
-                                       cv::Size frame_size);
+                                       cv::Size frame_size, const DetectionParams& params);
     void record_timing(double ms);
 
     std::string model_path_;
@@ -96,6 +105,7 @@ private:
     std::string device_;
     std::vector<std::string> class_names_;
     int num_classes_ = 0;
+    bool filter_range_error_logged_ = false;
 
     // env_ must outlive session_: members are destroyed in reverse order.
     Ort::Env env_;
