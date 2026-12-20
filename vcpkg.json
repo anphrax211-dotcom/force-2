@@ -1,0 +1,9 @@
+{
+  "name": "force-2",
+  "version": "0.1.0",
+  "description": "YOLO object detection on ONNX Runtime with an OpenCV video test harness",
+  "dependencies": [
+    "opencv4",
+    "spdlog"
+  ]
+}
