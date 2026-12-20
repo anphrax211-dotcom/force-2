@@ -14,6 +14,16 @@
 #include <string>
 #include <vector>
 
+// Where OnnxDetector's class names came from.
+enum class ClassNameSource {
+    Given,      // the class_names constructor argument (e.g. a names file)
+    Metadata,   // the model's "names" metadata
+    Generated,  // none available: every name is class_<id>
+    Partial,    // given or metadata names covered only some classes; the rest are class_<id>
+};
+// "given", "metadata", "generated" or "partial".
+const char* to_string(ClassNameSource source);
+
 // YOLO object detector on ONNX Runtime.
 //
 // Supports Ultralytics-style detection heads (YOLOv8, YOLO11 and alike): one
@@ -73,6 +83,9 @@ public:
     // is not fixed (the warm-up inference settles it).
     int get_class_count() const;
     std::vector<std::string> get_class_names() const;
+    // One name per class id; valid as long as the detector.
+    const std::vector<std::string>& class_names() const { return class_names_; }
+    ClassNameSource class_name_source() const { return class_name_source_; }
 
     // "CUDAExecutionProvider" or "CPUExecutionProvider".
     const std::string& provider() const { return provider_; }
@@ -104,6 +117,7 @@ private:
     int input_size_;
     std::string device_;
     std::vector<std::string> class_names_;
+    ClassNameSource class_name_source_;
     int num_classes_ = 0;
     bool filter_range_error_logged_ = false;
 

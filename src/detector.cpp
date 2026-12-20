@@ -127,6 +127,16 @@ std::vector<std::string> class_names_from_metadata(Ort::Session& session) {
 
 }  // namespace
 
+const char* to_string(ClassNameSource source) {
+    switch (source) {
+        case ClassNameSource::Given: return "given";
+        case ClassNameSource::Metadata: return "metadata";
+        case ClassNameSource::Generated: return "generated";
+        case ClassNameSource::Partial: return "partial";
+    }
+    return "unknown";
+}
+
 OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float iou_threshold,
                            int input_size, std::string device,
                            std::vector<std::string> class_names)
@@ -136,6 +146,8 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
       input_size_(input_size),
       device_(to_lower(std::move(device))),
       class_names_(std::move(class_names)),
+      class_name_source_(class_names_.empty() ? ClassNameSource::Generated
+                                              : ClassNameSource::Given),
       env_(ORT_LOGGING_LEVEL_WARNING, "OnnxDetector"),
       memory_info_(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)) {
     if (!(conf_threshold_ >= 0.0f && conf_threshold_ <= 1.0f)) {
@@ -188,8 +200,9 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
     spdlog::info("OnnxDetector: loaded '{}' with {}", model_path_, provider_);
     spdlog::info("OnnxDetector: input '{}' {}, output '{}' {}", input_name_,
                  shape_to_string(input_shape_), output_name_, shape_to_string(output_shape_));
-    spdlog::info("OnnxDetector: {} classes ({}); input size {}, conf {}, iou {}", num_classes_,
-                 names_preview(class_names_), input_size_, conf_threshold_, iou_threshold_);
+    spdlog::info("OnnxDetector: {} classes ({}, names {}); input size {}, conf {}, iou {}",
+                 num_classes_, names_preview(class_names_), to_string(class_name_source_),
+                 input_size_, conf_threshold_, iou_threshold_);
 }
 
 void OnnxDetector::load_model(bool use_cuda) {
@@ -311,6 +324,9 @@ void OnnxDetector::read_model_info() {
 
     if (class_names_.empty()) {
         class_names_ = class_names_from_metadata(*session_);
+        if (!class_names_.empty()) {
+            class_name_source_ = ClassNameSource::Metadata;
+        }
     }
 
     const std::int64_t dim1 = output_shape_[1];
@@ -340,6 +356,10 @@ void OnnxDetector::reconcile_class_names(int num_classes) {
     }
     if (class_names_.size() > count) {
         class_names_.resize(count);
+    }
+    if (class_names_.size() < count) {
+        class_name_source_ =
+            class_names_.empty() ? ClassNameSource::Generated : ClassNameSource::Partial;
     }
     for (std::size_t i = class_names_.size(); i < count; ++i) {
         class_names_.push_back("class_" + std::to_string(i));
