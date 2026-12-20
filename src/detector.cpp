@@ -200,7 +200,8 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
     spdlog::info("OnnxDetector: loaded '{}' with {}", model_path_, provider_);
     spdlog::info("OnnxDetector: input '{}' {}, output '{}' {}", input_name_,
                  shape_to_string(input_shape_), output_name_, shape_to_string(output_shape_));
-    spdlog::info("OnnxDetector: {} classes ({}, names {}); input size {}, conf {}, iou {}",
+    // The thresholds are infer(frame)'s; infer(frame, params) uses its own.
+    spdlog::info("OnnxDetector: {} classes ({}, names {}); input size {}; default conf {}, iou {}",
                  num_classes_, names_preview(class_names_), to_string(class_name_source_),
                  input_size_, conf_threshold_, iou_threshold_);
 }
