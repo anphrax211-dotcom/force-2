@@ -188,15 +188,8 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
     spdlog::info("OnnxDetector: loaded '{}' with {}", model_path_, provider_);
     spdlog::info("OnnxDetector: input '{}' {}, output '{}' {}", input_name_,
                  shape_to_string(input_shape_), output_name_, shape_to_string(output_shape_));
-    if (num_classes_ > 0) {
-        spdlog::info("OnnxDetector: {} classes ({}); input size {}, conf {}, iou {}",
-                     num_classes_, names_preview(class_names_), input_size_, conf_threshold_,
-                     iou_threshold_);
-    } else {
-        spdlog::info(
-            "OnnxDetector: class count set by the first inference; input size {}, conf {}, iou {}",
-            input_size_, conf_threshold_, iou_threshold_);
-    }
+    spdlog::info("OnnxDetector: {} classes ({}); input size {}, conf {}, iou {}", num_classes_,
+                 names_preview(class_names_), input_size_, conf_threshold_, iou_threshold_);
 }
 
 void OnnxDetector::load_model(bool use_cuda) {
@@ -222,8 +215,27 @@ void OnnxDetector::load_model(bool use_cuda) {
     const auto size = static_cast<std::size_t>(input_size_);
     input_tensor_.assign(3 * size * size, 0.0f);
     const auto start = std::chrono::steady_clock::now();
-    run();
+    const std::vector<Ort::Value> outputs = run();
     spdlog::info("OnnxDetector: warm-up inference took {:.1f} ms", ms_since(start));
+
+    // Settle the class count and names from the warm-up output. For a model
+    // whose output shape is not fixed, read_model_info() could not, and the
+    // names would otherwise stay incomplete until the first infer(). The
+    // warm-up input has the size every frame is letterboxed to, so later
+    // outputs have this same shape.
+    const std::vector<std::int64_t> shape = outputs.front().GetTensorTypeAndShapeInfo().GetShape();
+    if (shape.size() != 3 || shape[0] != 1 || shape[1] <= 0 || shape[2] <= 0) {
+        throw std::runtime_error("OnnxDetector: model '" + model_path_ + "' produced output shape " +
+                                 shape_to_string(shape) + ", not [1, 4 + classes, anchors] or "
+                                 "[1, anchors, 4 + classes]");
+    }
+    const std::int64_t channels =
+        is_channels_first(shape[1], shape[2], input_size_) ? shape[1] : shape[2];
+    if (channels < 5) {
+        throw std::runtime_error("OnnxDetector: model '" + model_path_ + "' output shape " +
+                                 shape_to_string(shape) + " has no class scores");
+    }
+    reconcile_class_names(static_cast<int>(channels - 4));
 }
 
 void OnnxDetector::read_model_info() {
@@ -312,7 +324,8 @@ void OnnxDetector::read_model_info() {
         }
         reconcile_class_names(static_cast<int>(channels - 4));
     } else {
-        // Dynamic output: the first inference settles the class count.
+        // Output shape not fixed: load_model() settles the class count from
+        // the warm-up output.
         num_classes_ = static_cast<int>(class_names_.size());
     }
 }

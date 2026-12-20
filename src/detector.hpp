@@ -60,6 +60,8 @@ public:
     // inference and postprocess), in milliseconds. 0 before the first call.
     double get_avg_inference_ms() const;
 
+    // Final once the constructor returns, also for models whose output shape
+    // is not fixed (the warm-up inference settles it).
     int get_class_count() const;
     std::vector<std::string> get_class_names() const;
 
