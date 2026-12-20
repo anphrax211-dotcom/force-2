@@ -79,6 +79,8 @@ add_library(detector STATIC
     src/detection_params.hpp
     src/detector.cpp
     src/detector.hpp
+    src/model_registry.cpp
+    src/model_registry.hpp
     src/types.hpp
 )
 target_include_directories(detector PUBLIC
