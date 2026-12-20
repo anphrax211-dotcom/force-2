@@ -19,8 +19,20 @@ ModelSwitcher::~ModelSwitcher() {
 
 void ModelSwitcher::request(SwitchRequest request) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ++generation_;  // a build in progress is now stale
+    supersede_locked();
     queued_ = std::move(request);
+    wake_.notify_one();
+}
+
+void ModelSwitcher::cancel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    supersede_locked();
+    queued_.reset();
+    wake_.notify_one();  // destroys a superseded result's model, if any
+}
+
+void ModelSwitcher::supersede_locked() {
+    ++generation_;  // a build in progress is now stale
     if (ready_) {
         // A finished build nobody took yet is superseded too.
         if (ready_->model) {
@@ -29,7 +41,6 @@ void ModelSwitcher::request(SwitchRequest request) {
         ready_.reset();
         has_ready_.store(false, std::memory_order_release);
     }
-    wake_.notify_one();
 }
 
 std::optional<SwitchResult> ModelSwitcher::take_result() {

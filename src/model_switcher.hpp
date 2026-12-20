@@ -71,6 +71,12 @@ public:
     // Queues a build, replacing any request or result not yet taken.
     void request(SwitchRequest request);
 
+    // Drops any request or result not yet taken; a build in progress is
+    // discarded when it finishes. For a later change that needs no build
+    // (e.g. a preset for the current model), so the older request cannot
+    // land after it.
+    void cancel();
+
     // The finished build, if one is waiting. Cheap when none is: call it
     // every frame.
     std::optional<SwitchResult> take_result();
@@ -87,6 +93,9 @@ public:
 
 private:
     void run();
+    // Makes a build in progress stale and retires a result not yet taken.
+    // Needs mutex_.
+    void supersede_locked();
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
