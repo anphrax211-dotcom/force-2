@@ -61,6 +61,8 @@ if(NOT TARGET onnxruntime::onnxruntime)
     message(STATUS "ONNX Runtime: ${ONNXRUNTIME_LIBRARY}")
 endif()
 
+find_package(Threads REQUIRED)
+
 # --- Common compiler settings -----------------------------------------------
 add_library(force2_options INTERFACE)
 if(WIN32)
@@ -81,6 +83,8 @@ add_library(detector STATIC
     src/detector.hpp
     src/model_registry.cpp
     src/model_registry.hpp
+    src/model_switcher.cpp
+    src/model_switcher.hpp
     src/types.hpp
 )
 target_include_directories(detector PUBLIC
@@ -92,6 +96,7 @@ target_link_libraries(detector PUBLIC
     onnxruntime::onnxruntime
     ${OpenCV_LIBS}
     spdlog::spdlog
+    Threads::Threads  # ModelSwitcher's worker thread
 )
 
 # --- Test harness -----------------------------------------------------------
