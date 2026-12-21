@@ -15,12 +15,20 @@ a model over a video file.
 ## Requirements
 
 - CMake 3.20+ and a C++17 compiler (Visual Studio 2019+ on Windows).
-- ONNX Runtime 1.13 or later (tested with 1.32). Download a release from
+- ONNX Runtime 1.13 or later (tested with 1.32 and 1.24.4). Download a release from
   [github.com/microsoft/onnxruntime/releases](https://github.com/microsoft/onnxruntime/releases):
   `onnxruntime-win-x64-gpu-<version>.zip` for CUDA, `onnxruntime-win-x64-<version>.zip`
   for the CPU only. Extract it anywhere. CUDA also needs the CUDA and cuDNN
   versions that ONNX Runtime's CUDA execution provider page lists for that release,
   with their DLLs on `PATH`.
+- For DirectML (any DirectX 12 GPU on Windows: AMD, Intel or NVIDIA), the
+  `Microsoft.ML.OnnxRuntime.DirectML` NuGet package instead. 1.24.4 is the last
+  version published. A `.nupkg` is a zip file: put
+  `build/native/include/*` in an `include` folder and
+  `runtimes/win-x64/native/*` in a `lib` folder, and point `ONNXRUNTIME_ROOT`
+  at their parent. It also needs `DirectML.dll` from the `Microsoft.AI.DirectML`
+  package (`bin/x64-win/DirectML.dll`, the version the ONNX Runtime package
+  lists) in that `lib` folder, so the build copies it next to the executable.
 - OpenCV (core, imgproc, dnn, videoio) and spdlog. `vcpkg.json` lists both, and
   vcpkg installs them during configure. If spdlog is not found, CMake fetches it.
 
@@ -56,7 +64,8 @@ cmake --build build --config Release
 `ONNXRUNTIME_ROOT` can also be set as an environment variable. The build copies
 the ONNX Runtime DLLs next to `test_detector.exe`. Only `onnxruntime.lib` is
 linked: ONNX Runtime loads the CUDA provider DLL itself when CUDA is requested,
-so the same build runs on machines without CUDA.
+so the same build runs on machines without CUDA. A DirectML build of ONNX
+Runtime also runs on machines without a suitable GPU, on the CPU.
 
 ## Using the detector
 
@@ -77,8 +86,15 @@ params.classes = ClassFilter({0, 2});  // ClassFilter() reports every class
 detections = detector.infer(frame, params);
 ```
 
-- `"cuda"` falls back to the CPU, with a warning, when the CUDA provider is
-  missing or fails to start. `provider()` reports what is in use.
+- The device is `"cuda"` (NVIDIA), `"dml"` (DirectML) or `"cpu"`. `"cuda"`
+  and `"dml"` fall back to the CPU, with a warning, when the ONNX Runtime build
+  lacks their provider or it fails to start. `provider()` reports what is in
+  use, and `OnnxDetector::device_available(device)` whether the build has the
+  device's provider at all.
+- `"dml"` asks DirectML for the highest-performance GPU, so a laptop's
+  discrete card is chosen over its integrated one. DirectML refuses software
+  adapters (a machine with no GPU, or a virtual machine without one): there,
+  `"dml"` runs on the CPU.
 - A model with a fixed input size overrides `input_size`, with a warning.
 - The constructor throws `std::runtime_error` when the model cannot be loaded or
   is not a supported YOLO model, and `std::invalid_argument` for bad arguments.
@@ -121,7 +137,8 @@ object holding one list:
 
 - Models: `id` and `path` are required. Relative paths are resolved against
   the folder holding `models.json`. `class_names_source` is `metadata` (names
-  from the model) or the path of a names file.
+  from the model) or the path of a names file. `device` is `cuda` (the
+  default), `dml` or `cpu`.
 - Presets: `name` and `model_id` are required; every other field is optional.
   `target_classes` mixes class names and ids; absent, every class is reported.
   Names and ids are checked against the model's classes when the preset is
@@ -176,7 +193,7 @@ test_detector --models <models.json> --presets <presets.json> --preset <name> <v
 | `--conf <float>` | 0.25 |
 | `--iou <float>` | 0.45 |
 | `--size <int>` | 640 (`<model.onnx>` only) |
-| `--device <cuda\|cpu>` | cuda |
+| `--device <cuda\|dml\|cpu>` | cuda |
 | `--names <file>` | names from the model (`<model.onnx>` only) |
 | `--max-distance <px>` | half the shorter frame side |
 | `--max-frames <n>` | the whole video |

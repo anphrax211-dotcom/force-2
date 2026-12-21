@@ -42,8 +42,10 @@ public:
         float pad_y = 0.0f;
     };
 
-    // device: "cuda" or "cpu". "cuda" falls back to the CPU, with a warning,
-    // when the CUDA execution provider is missing or fails to start.
+    // device: "cuda" (NVIDIA), "dml" (DirectML: any DirectX 12 GPU on
+    // Windows, AMD and Intel included) or "cpu". "cuda" and "dml" fall back
+    // to the CPU, with a warning, when the ONNX Runtime build lacks their
+    // execution provider or it fails to start (e.g. no suitable GPU).
     // input_size is replaced by the model's own size when the model has a
     // fixed input shape.
     // class_names: one per class id. When empty, the names come from the
@@ -87,8 +89,14 @@ public:
     const std::vector<std::string>& class_names() const { return class_names_; }
     ClassNameSource class_name_source() const { return class_name_source_; }
 
-    // "CUDAExecutionProvider" or "CPUExecutionProvider".
+    // "CUDAExecutionProvider", "DmlExecutionProvider" or "CPUExecutionProvider".
     const std::string& provider() const { return provider_; }
+
+    // Whether this ONNX Runtime build has the execution provider for `device`
+    // ("cpu", "cuda" or "dml"); false for any other name. A provider that is
+    // there can still fail to start, e.g. without a suitable GPU: the
+    // constructor then falls back to the CPU.
+    static bool device_available(const std::string& device);
     int input_size() const { return input_size_; }
 
     // Reads class names from a text file, one per line (as in coco.names).
@@ -99,7 +107,8 @@ public:
 private:
     static constexpr std::size_t kTimingWindow = 60;
 
-    void load_model(bool use_cuda);
+    // provider: one of the execution provider names provider() reports.
+    void load_model(const char* provider);
     void read_model_info();
     void reconcile_class_names(int num_classes);
 

@@ -18,6 +18,7 @@
 namespace {
 
 constexpr const char* kCudaProvider = "CUDAExecutionProvider";
+constexpr const char* kDmlProvider = "DmlExecutionProvider";
 constexpr const char* kCpuProvider = "CPUExecutionProvider";
 
 // Letterbox padding gray, as used by Ultralytics.
@@ -66,9 +67,14 @@ std::string names_preview(const std::vector<std::string>& names) {
     return out;
 }
 
-bool cuda_provider_available() {
+bool provider_available(const char* provider) {
     const std::vector<std::string> providers = Ort::GetAvailableProviders();
-    return std::find(providers.begin(), providers.end(), kCudaProvider) != providers.end();
+    return std::find(providers.begin(), providers.end(), provider) != providers.end();
+}
+
+// The execution provider for a GPU device: "cuda" or "dml".
+const char* gpu_provider(const std::string& device) {
+    return device == "dml" ? kDmlProvider : kCudaProvider;
 }
 
 // Anchor points of a stride 8/16/32 head: 8400 for a 640 input.
@@ -162,9 +168,10 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
         throw std::invalid_argument("OnnxDetector: input_size must be positive, got " +
                                     std::to_string(input_size_));
     }
-    if (device_ != "cuda" && device_ != "cpu") {
-        throw std::invalid_argument("OnnxDetector: device must be \"cuda\" or \"cpu\", got \"" +
-                                    device_ + "\"");
+    if (device_ != "cuda" && device_ != "dml" && device_ != "cpu") {
+        throw std::invalid_argument(
+            "OnnxDetector: device must be \"cuda\", \"dml\" or \"cpu\", got \"" + device_ +
+            "\"");
     }
 
     std::error_code ec;
@@ -172,25 +179,26 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
         throw std::runtime_error("OnnxDetector: model file not found: " + model_path_);
     }
 
-    if (device_ == "cuda") {
-        if (cuda_provider_available()) {
+    if (device_ != "cpu") {
+        const char* provider = gpu_provider(device_);
+        if (provider_available(provider)) {
             try {
-                load_model(true);
+                load_model(provider);
             } catch (const Ort::Exception& e) {
                 spdlog::warn("OnnxDetector: could not use {} ({}); falling back to the CPU",
-                             kCudaProvider, e.what());
+                             provider, e.what());
                 session_.reset();
             }
         } else {
             spdlog::warn(
-                "OnnxDetector: device \"cuda\" requested, but this ONNX Runtime build has no {}; "
+                "OnnxDetector: device \"{}\" requested, but this ONNX Runtime build has no {}; "
                 "using the CPU",
-                kCudaProvider);
+                device_, provider);
         }
     }
     if (!session_) {
         try {
-            load_model(false);
+            load_model(kCpuProvider);
         } catch (const Ort::Exception& e) {
             throw std::runtime_error("OnnxDetector: failed to load model '" + model_path_ +
                                      "': " + e.what());
@@ -206,24 +214,44 @@ OnnxDetector::OnnxDetector(std::string model_path, float conf_threshold, float i
                  input_size_, conf_threshold_, iou_threshold_);
 }
 
-void OnnxDetector::load_model(bool use_cuda) {
+bool OnnxDetector::device_available(const std::string& device) {
+    if (device == "cpu") {
+        return true;
+    }
+    if (device == "cuda" || device == "dml") {
+        return provider_available(gpu_provider(device));
+    }
+    return false;
+}
+
+void OnnxDetector::load_model(const char* provider) {
     Ort::SessionOptions options;
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-    if (use_cuda) {
+    const std::string name = provider;
+    if (name == kCudaProvider) {
         OrtCUDAProviderOptions cuda_options;
         cuda_options.device_id = 0;
         options.AppendExecutionProvider_CUDA(cuda_options);
+    } else if (name == kDmlProvider) {
+        // DirectML supports neither memory patterns nor parallel execution.
+        options.DisableMemPattern();
+        options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+        // The fastest GPU, so a laptop's discrete card wins over the
+        // integrated one. A machine with only a software adapter has none:
+        // DirectML refuses those, and the caller falls back to the CPU.
+        options.AppendExecutionProvider(
+            "DML", {{"performance_preference", "high_performance"}, {"device_filter", "gpu"}});
     }
 
     // ORTCHAR_T is wchar_t on Windows: path::c_str() gives the right type on
     // every platform, and u8path keeps non-ASCII paths intact.
     const std::filesystem::path path = std::filesystem::u8path(model_path_);
     session_ = std::make_unique<Ort::Session>(env_, path.c_str(), options);
-    provider_ = use_cuda ? kCudaProvider : kCpuProvider;
+    provider_ = name;
     read_model_info();
 
     // The first run is far slower than the rest (allocations, CUDA and cuDNN
-    // setup). Running it here keeps it out of the timing window, and a
+    // or DirectML setup). Running it here keeps it out of the timing window, and a
     // provider that loads but cannot run fails here, where the caller can
     // still fall back to the CPU.
     const auto size = static_cast<std::size_t>(input_size_);

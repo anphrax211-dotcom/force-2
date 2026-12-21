@@ -31,7 +31,7 @@ struct ModelEntry {
     // "metadata" (names from the model, else class_<id>) or the path of a
     // names file, one name per line, resolved like `path`.
     std::string class_names_source = "metadata";
-    std::string device = "cuda";  // "cuda" or "cpu"
+    std::string device = "cuda";  // "cuda", "dml" or "cpu"
 };
 
 // Capture region in screen pixels, as force's CaptureRegion.

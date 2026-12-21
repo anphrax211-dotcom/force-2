@@ -151,8 +151,9 @@ ModelEntry read_model(const cv::FileNode& node, Context context,
             *source == "metadata" ? *source : resolve_path(base_dir, *source);
     }
     if (const auto device = read_string(node, "device", context)) {
-        if (*device != "cuda" && *device != "cpu") {
-            context.fail("\"device\" must be \"cuda\" or \"cpu\", got \"" + *device + "\"");
+        if (*device != "cuda" && *device != "dml" && *device != "cpu") {
+            context.fail("\"device\" must be \"cuda\", \"dml\" or \"cpu\", got \"" + *device +
+                         "\"");
         }
         model.device = *device;
     }
